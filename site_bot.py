@@ -376,13 +376,23 @@ def tg_caption(g):
     return "\n".join(lines)
 
 
-def tg_call(token, method, payload):
-    r = requests.post(f"https://api.telegram.org/bot{token}/{method}", json=payload, timeout=30)
-    try:
-        body = r.json()
-    except ValueError:
-        body = {}
-    return r.status_code, body
+def tg_call(token, method, payload, attempts=3):
+    """Vraca (status_code, body). Kod prolaznog mreznog prekida pokusa
+    ponovo; ako ni posle 3 pokusaja ne uspe, vraca (None, {...})."""
+    last_err = None
+    for i in range(attempts):
+        try:
+            r = requests.post(f"https://api.telegram.org/bot{token}/{method}", json=payload, timeout=30)
+        except requests.exceptions.RequestException as e:
+            last_err = e
+            time.sleep(5 * (i + 1))
+            continue
+        try:
+            body = r.json()
+        except ValueError:
+            body = {}
+        return r.status_code, body
+    return None, {"description": f"mrezna greska: {type(last_err).__name__}"}
 
 
 def tg_send_game(token, chat_id, g):
@@ -395,6 +405,8 @@ def tg_send_game(token, chat_id, g):
         "parse_mode": "HTML", "reply_markup": keyboard})
     if code == 200 and body.get("ok"):
         return True, None
+    if code is None:
+        return False, ("network", body.get("description"))
     if code == 429:
         return False, ("rate", (body.get("parameters") or {}).get("retry_after", 30))
     # rezerva: bez slike
@@ -452,6 +464,12 @@ def post_telegram(free, out_dir, token, chat_id, now):
             time.sleep(3)
             continue
         kind, detail = err
+        if kind == "network":
+            # Prolazan prekid veze sa Telegramom - igra nije oznacena kao
+            # objavljena, pa ce biti poslata u sledecem pokretanju. Ne
+            # prijavljujemo gresku da ne stizu nepotrebni mejlovi.
+            print(f"  Telegram nedostupan ({detail}) - pokusacu ponovo sledeci put.")
+            break
         print(f"  Telegram GRESKA ({kind}): {detail}")
         ok_all = False
         break    # rate limit ili losa konfiguracija - ostatak sledeci put
